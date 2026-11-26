@@ -8,15 +8,19 @@ import {
   CircleAlert,
   History,
   Pencil,
+  Play,
   Plus,
   Repeat,
+  RotateCcw,
   Sparkles,
+  Square,
   Timer,
   Trash2,
   TriangleAlert,
   Weight,
   X,
 } from "lucide-react";
+import { getExerciseMetric, hasAny, normalizeName } from "./exerciseMetric";
 
 const STORAGE_KEY = "workout-data-v1";
 const TUTORIAL_KEY = "fitness-tutorial-v1";
@@ -25,6 +29,8 @@ const DEFAULT_REST = 120;
 const MAX_SETS = 6;
 const ROW_GRID =
   "grid grid-cols-[1.5rem_1fr_1fr_1fr] items-center gap-1";
+const TIMER_ROW_GRID =
+  "grid grid-cols-[1.5rem_1fr_1fr_1fr_1.75rem] items-center gap-1";
 
 const DAY_FULL = [
   "Pazartesi",
@@ -45,19 +51,6 @@ const ACCENTS = [
   { chip: "bg-violet-400/10 text-violet-300 ring-violet-400/25", text: "text-violet-300", focus: "focus:border-violet-400 focus:ring-violet-400/40" },
   { chip: "bg-cyan-400/10 text-cyan-300 ring-cyan-400/25", text: "text-cyan-300", focus: "focus:border-cyan-400 focus:ring-cyan-400/40" },
 ];
-
-const normalizeName = (name) =>
-  (name || "")
-    .toLowerCase()
-    .replace(/[ıİ]/g, "i")
-    .replace(/[şŞ]/g, "s")
-    .replace(/[ğĞ]/g, "g")
-    .replace(/[üÜ]/g, "u")
-    .replace(/[öÖ]/g, "o")
-    .replace(/[çÇ]/g, "c")
-    .replace(/i\u0307/g, "i");
-
-const hasAny = (text, terms) => terms.some((term) => text.includes(term));
 
 const EMOJI_RULES = [
   {
@@ -142,6 +135,36 @@ const getEmoji = (name) => {
   return rule ? rule.emoji : "🏋️";
 };
 
+const formatDuration = (raw) => {
+  const n = parseSeconds(raw);
+  if (n == null || n <= 0) return "—";
+  if (n < 60) return `${n} sn`;
+  return `${Math.floor(n / 60)}:${String(n % 60).padStart(2, "0")} sn`;
+};
+
+const formatClock = (seconds) =>
+  `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+const playAlarm = (ctx) => {
+  if (!ctx) return;
+  const base = ctx.currentTime;
+  [0, 0.24, 0.48, 0.9, 1.14].forEach((offset, i) => {
+    const osc = ctx.createOscillator();
+    const gain = ctx.createGain();
+    osc.type = "sine";
+    osc.frequency.value = i % 2 === 0 ? 880 : 660;
+    gain.gain.setValueAtTime(0.0001, base + offset);
+    gain.gain.exponentialRampToValueAtTime(0.3, base + offset + 0.015);
+    gain.gain.exponentialRampToValueAtTime(0.0001, base + offset + 0.19);
+    osc.connect(gain).connect(ctx.destination);
+    osc.start(base + offset);
+    osc.stop(base + offset + 0.2);
+  });
+  if (typeof navigator !== "undefined" && navigator.vibrate) {
+    navigator.vibrate([200, 100, 200, 100, 400]);
+  }
+};
+
 const loadTutorial = () => {
   try {
     const raw = JSON.parse(localStorage.getItem(TUTORIAL_KEY));
@@ -173,7 +196,7 @@ const TOUR_STEPS = [
     id: "card",
     selector: "[data-tour='exercise-card']",
     title: "Setlerini Doldur",
-    body: "Her set için ağırlık (kg) ve tekrar (tkr) gir. Dinlenme süresini (sn) ise set aralarına yaz; son sette süre istenmez. Yetmezse '+ Set Ekle' ile yeni satır ekleyebilirsin.",
+    body: "Her set için ağırlık (kg) ve tekrar (tkr) gir. Plank, wall sit gibi izometrik hareketlerde ölçüm birimi addan otomatik belirlenir: TKR kolonu SN'e döner, süreyi saniye (örn. 60 veya 1:00) olarak girersin; ağırlık isteğe bağlıdır. Dinlenme süresini (sn) set aralarına yaz; son sette isteğe bağlıdır. Satırdaki ▶ düğmesi kronometreyi başlatır; süre bitince zil çalar.",
   },
   {
     id: "history",
@@ -191,7 +214,7 @@ const TOUR_STEPS = [
 
 let nextId = 1;
 
-const parseRest = (v) => {
+const parseSeconds = (v) => {
   if (v == null || v === "") return null;
   const s = String(v);
   if (s.includes(":")) {
@@ -211,9 +234,11 @@ const normalizeExercise = (ex) => {
       ...ex,
       weight: undefined,
       rests: undefined,
+      metric: getExerciseMetric(ex.name ?? ""),
       sets: ex.sets.map((s) => ({
         weight: "",
         reps: 0,
+        duration: "",
         completed: false,
         rest: DEFAULT_REST,
         ...s,
@@ -225,12 +250,14 @@ const normalizeExercise = (ex) => {
   return {
     id: ex.id,
     name: ex.name ?? "",
-    rest: parseRest(oldRests[0]) ?? DEFAULT_REST,
+    metric: getExerciseMetric(ex.name ?? ""),
+    rest: parseSeconds(oldRests[0]) ?? DEFAULT_REST,
     sets: oldSets.map((reps, i) => ({
       weight: typeof ex.weight === "string" ? ex.weight : ex.weight != null ? String(ex.weight) : "",
       reps: typeof reps === "number" ? reps : 0,
+      duration: "",
       completed: false,
-      rest: parseRest(oldRests[i]) ?? DEFAULT_REST,
+      rest: parseSeconds(oldRests[i]) ?? DEFAULT_REST,
     })),
   };
 };
@@ -244,11 +271,18 @@ const normalizeData = (raw) => {
   return out;
 };
 
-const createSet = () => ({ weight: "", reps: 0, completed: false, rest: "" });
+const createSet = () => ({
+  weight: "",
+  reps: 0,
+  duration: "",
+  completed: false,
+  rest: "",
+});
 
 const createExercise = () => ({
   id: nextId++,
   name: "",
+  metric: "reps",
   sets: [createSet()],
 });
 
@@ -299,10 +333,53 @@ function App() {
   const [tutorialActive, setTutorialActive] = useState(false);
   const [demoId, setDemoId] = useState(null);
   const [demoKey, setDemoKey] = useState(null);
+  const [timer, setTimer] = useState(null);
+  const [now, setNow] = useState(Date.now);
+  const audioRef = useRef(null);
 
   useEffect(() => {
     localStorage.setItem(STORAGE_KEY, JSON.stringify(data));
   }, [data]);
+
+  useEffect(() => {
+    if (!timer || timer.done) return undefined;
+    const id = setInterval(() => setNow(Date.now()), 200);
+    return () => clearInterval(id);
+  }, [timer]);
+
+  useEffect(() => {
+    if (!timer || timer.done || now < timer.endsAt) return;
+    // oxlint-disable-next-line react/set-state-in-effect
+    setTimer((t) => (t && !t.done ? { ...t, done: true, endedAt: now } : t));
+    playAlarm(audioRef.current);
+    setToast({
+      id: Date.now(),
+      message: `${timer.name} · ${timer.setIndex + 1}. set tamamlandı!`,
+      tone: "success",
+    });
+  }, [now, timer]);
+
+  useEffect(() => {
+    const resume = () => {
+      if (audioRef.current?.state === "suspended") audioRef.current.resume();
+    };
+    document.addEventListener("visibilitychange", resume);
+    return () => {
+      document.removeEventListener("visibilitychange", resume);
+      audioRef.current?.close?.();
+    };
+  }, []);
+
+  useEffect(() => {
+    if (!timer) return;
+    const ex = Object.values(data)
+      .flat()
+      .find((e) => e && e.id === timer.exerciseId);
+    if (!ex || !ex.sets[timer.setIndex]) {
+      // oxlint-disable-next-line react/set-state-in-effect
+      setTimer(null);
+    }
+  }, [data, timer]);
 
   const todayIndex = getTodayIndex();
   const weekDates = getWeekDates(weekOffset);
@@ -318,6 +395,18 @@ function App() {
     year: "numeric",
   });
   const totalSets = exercises.reduce((sum, ex) => sum + ex.sets.length, 0);
+  const timerExercise = timer
+    ? Object.values(data).flat().find((e) => e && e.id === timer.exerciseId)
+    : null;
+  const timerRemaining = timer
+    ? Math.max(0, Math.ceil((timer.endsAt - now) / 1000))
+    : 0;
+  const timerProgress = timer
+    ? Math.min(
+        100,
+        Math.max(0, ((now - timer.startedAt) / (timer.total * 1000)) * 100)
+      )
+    : 0;
 
   const prevKey = toISO(addDays(selectedDate, -7));
   const prevExercises = data[prevKey] || [];
@@ -384,7 +473,59 @@ function App() {
   const patch = (id, updater) =>
     setExercises((prev) => prev.map((ex) => (ex.id === id ? updater(ex) : ex)));
 
-  const updateName = (id, value) => patch(id, (ex) => ({ ...ex, name: value }));
+  const updateName = (id, value) =>
+    patch(id, (ex) => ({
+      ...ex,
+      name: value,
+      metric: getExerciseMetric(value),
+    }));
+
+  const ensureAudio = () => {
+    const Ctx = window.AudioContext || window.webkitAudioContext;
+    if (!Ctx) return null;
+    if (!audioRef.current || audioRef.current.state === "closed") {
+      audioRef.current = new Ctx();
+    }
+    if (audioRef.current.state === "suspended") audioRef.current.resume();
+    return audioRef.current;
+  };
+
+  const startTimer = (exercise, setIndex) => {
+    const seconds = parseSeconds(exercise.sets[setIndex]?.duration);
+    if (!(seconds > 0)) {
+      setToast({
+        id: Date.now(),
+        message: "Kronometreyi başlatmak için önce süre (sn) gir.",
+        tone: "danger",
+      });
+      return;
+    }
+    ensureAudio();
+    const startedAt = Date.now();
+    setNow(startedAt);
+    setTimer({
+      exerciseId: exercise.id,
+      setIndex,
+      name: exercise.name || "Hareket",
+      total: seconds,
+      startedAt,
+      endsAt: startedAt + seconds * 1000,
+      done: false,
+    });
+  };
+
+  const toggleTimer = (exercise, setIndex) => {
+    const same =
+      timer &&
+      timer.exerciseId === exercise.id &&
+      timer.setIndex === setIndex;
+    if (same) {
+      if (timer.done) startTimer(exercise, setIndex);
+      else setTimer(null);
+      return;
+    }
+    startTimer(exercise, setIndex);
+  };
 
   const updateSetWeight = (id, setIndex, value) => {
     const cleaned = value.replace(/[^0-9.,]/g, "").slice(0, 5);
@@ -400,6 +541,14 @@ function App() {
     patch(id, (ex) => ({
       ...ex,
       sets: ex.sets.map((s, i) => (i === setIndex ? { ...s, reps: num } : s)),
+    }));
+  };
+
+  const updateSetDuration = (id, setIndex, value) => {
+    const cleaned = value.replace(/[^0-9:]/g, "").slice(0, 5);
+    patch(id, (ex) => ({
+      ...ex,
+      sets: ex.sets.map((s, i) => (i === setIndex ? { ...s, duration: cleaned } : s)),
     }));
   };
 
@@ -421,7 +570,13 @@ function App() {
           ...ex,
           sets: [
             ...ex.sets,
-            { ...createSet(), weight: lastSet.weight, reps: lastSet.reps, rest: lastSet.rest },
+            {
+              ...createSet(),
+              weight: lastSet.weight,
+              reps: lastSet.reps,
+              duration: lastSet.duration,
+              rest: lastSet.rest,
+            },
           ],
         };
       })
@@ -510,6 +665,90 @@ function App() {
       {tutorialActive && (
         <TourOverlay steps={TOUR_STEPS} onEnd={endTour} />
       )}
+      {timer && (
+        <div className="pointer-events-none fixed inset-x-0 bottom-[calc(4.75rem+env(safe-area-inset-bottom))] z-40 px-4">
+          <div
+            role="status"
+            aria-live="polite"
+            className={`pointer-events-auto mx-auto flex w-full max-w-sm items-center gap-3 rounded-2xl border p-3 shadow-2xl backdrop-blur-xl transition-colors ${
+              timer.done
+                ? "border-amber-400/40 bg-amber-400/10"
+                : "border-lime-400/30 bg-zinc-900/95"
+            }`}
+          >
+            <div className="relative flex h-12 w-12 shrink-0 items-center justify-center">
+              <svg
+                viewBox="0 0 48 48"
+                className="absolute inset-0 h-12 w-12 -rotate-90"
+                aria-hidden="true"
+              >
+                <circle
+                  cx="24"
+                  cy="24"
+                  r="20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="4"
+                  className={timer.done ? "text-amber-400/15" : "text-lime-400/15"}
+                />
+                <circle
+                  cx="24"
+                  cy="24"
+                  r="20"
+                  fill="none"
+                  stroke="currentColor"
+                  strokeWidth="4"
+                  strokeLinecap="round"
+                  strokeDasharray={2 * Math.PI * 20}
+                  strokeDashoffset={2 * Math.PI * 20 * (1 - timerProgress / 100)}
+                  className={
+                    timer.done ? "text-amber-400" : "text-lime-400"
+                  }
+                />
+              </svg>
+              <Timer
+                size={17}
+                strokeWidth={2.5}
+                className={timer.done ? "text-amber-300" : "text-lime-300"}
+              />
+            </div>
+
+            <div className="min-w-0 flex-1">
+              <p className="truncate text-[11px] font-semibold text-zinc-300">
+                {timer.done
+                  ? "Süre doldu! 🔔"
+                  : `${timer.name} · ${timer.setIndex + 1}. set`}
+              </p>
+              <p
+                className={`mt-0.5 text-xl font-extrabold tabular-nums ${
+                  timer.done ? "text-amber-300" : "text-zinc-100"
+                }`}
+              >
+                {formatClock(timerRemaining)}
+              </p>
+            </div>
+
+            {timer.done && timerExercise && (
+              <button
+                type="button"
+                onClick={() => startTimer(timerExercise, timer.setIndex)}
+                aria-label="Kronometreyi yeniden başlat"
+                className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl border border-amber-400/40 text-amber-300 transition hover:bg-amber-400/15 active:scale-95"
+              >
+                <RotateCcw size={15} strokeWidth={2.5} />
+              </button>
+            )}
+            <button
+              type="button"
+              onClick={() => setTimer(null)}
+              aria-label="Kronometreyi kapat"
+              className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl text-zinc-400 transition hover:bg-zinc-800 hover:text-zinc-100 active:scale-95"
+            >
+              <X size={16} strokeWidth={2.5} />
+            </button>
+          </div>
+        </div>
+      )}
       {toast && (
         <Toast
           key={toast.id}
@@ -527,7 +766,13 @@ function App() {
         <div className="absolute -bottom-24 -left-24 h-64 w-64 rounded-full bg-cyan-500/5 blur-3xl" />
       </div>
 
-      <main className="relative mx-auto w-full max-w-lg px-4 pb-[calc(3rem+env(safe-area-inset-bottom))]">
+      <main
+        className={`relative mx-auto w-full max-w-lg px-4 ${
+          timer
+            ? "pb-[calc(9rem+env(safe-area-inset-bottom))]"
+            : "pb-[calc(3rem+env(safe-area-inset-bottom))]"
+        }`}
+      >
         <header className="sticky top-0 z-10 -mx-4 border-b border-zinc-800/60 bg-zinc-950/85 px-4 pb-4 pt-[calc(0.75rem+env(safe-area-inset-top))] backdrop-blur-xl">
           <div className="flex items-center gap-2">
             <span className="flex h-8 w-8 items-center justify-center rounded-xl bg-gradient-to-br from-lime-400 to-emerald-500 text-sm shadow-lg shadow-lime-500/20">
@@ -663,9 +908,12 @@ function App() {
                   prevExercise={prevExercise}
                   prevLabel={prevLabel}
                   forceExpand={tutorialActive && index === 0}
+                  activeTimer={timer}
                   onUpdateName={updateName}
+                  onToggleTimer={toggleTimer}
                   onUpdateSetWeight={updateSetWeight}
                   onUpdateSetRep={updateSetRep}
+                  onUpdateSetDuration={updateSetDuration}
                   onUpdateSetRest={updateSetRest}
                   onAddSet={addSet}
                   onRemoveSet={removeSet}
@@ -682,7 +930,7 @@ function App() {
             <span className="h-2.5 w-2.5 rounded-full bg-lime-400/70" /> Set
           </span>
           <span className="flex items-center gap-1.5">
-            <span className="h-2.5 w-2.5 rounded-full bg-amber-400/70" />{" "}
+            <span className="h-2.5 w-2.5 rounded-full bg-sky-400/70" />{" "}
             Dinlenme (sn)
           </span>
         </div>
@@ -696,9 +944,12 @@ function ExerciseCard({
   prevExercise,
   prevLabel,
   forceExpand = false,
+  activeTimer,
   onUpdateName,
+  onToggleTimer,
   onUpdateSetWeight,
   onUpdateSetRep,
+  onUpdateSetDuration,
   onUpdateSetRest,
   onAddSet,
   onRemoveSet,
@@ -719,15 +970,24 @@ function ExerciseCard({
   }, [forceExpand]);
 
   const nameMissing = exercise.name.trim() === "";
+  const isTime = exercise.metric === "time";
+  const rowGrid = isTime ? TIMER_ROW_GRID : ROW_GRID;
+  const isTimerRow = (i) =>
+    activeTimer &&
+    activeTimer.exerciseId === exercise.id &&
+    activeTimer.setIndex === i;
   const lastSetIndex = exercise.sets.length - 1;
+  const valueMissing = (s) =>
+    isTime
+      ? !(parseSeconds(s?.duration) > 0)
+      : !(Number(s?.reps) > 0);
   const emptyIndexes = exercise.sets
     .map((s, i) => {
-      // Son setten sonra dinlenme yok; süre yalnızca set araları için gerekli.
+      // Dinlenme set aralarında zorunludur; son sette isteğe bağlıdır.
       const restMissing =
         i !== lastSetIndex && String(s.rest ?? "").trim() === "";
-      return s.weight.trim() === "" || !(Number(s.reps) > 0) || restMissing
-        ? i
-        : -1;
+      const weightMissing = !isTime && String(s.weight ?? "").trim() === "";
+      return weightMissing || valueMissing(s) || restMissing ? i : -1;
     })
     .filter((i) => i !== -1);
   const canSave = !nameMissing && emptyIndexes.length === 0;
@@ -781,7 +1041,7 @@ function ExerciseCard({
             </h3>
             <p className="mt-0.5 text-[11px] font-medium text-zinc-500">
               <span className="mr-1.5 inline-block h-1 w-1 rounded-full bg-amber-400/80 align-middle" />
-              {exercise.sets.length} set
+              {exercise.sets.length} set · {isTime ? "süre" : "tekrar"}
             </p>
           </button>
         ) : showNameInput ? (
@@ -851,34 +1111,52 @@ function ExerciseCard({
 
             <div className="mt-2.5 flex flex-col gap-1 rounded-2xl bg-black/20 p-1.5 ring-1 ring-zinc-800/70">
               <div
-                className={`${ROW_GRID} px-2 pb-1.5 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400`}
+                className={`${rowGrid} px-2 pb-1.5 pt-0.5 text-[10px] font-semibold uppercase tracking-wider text-zinc-400`}
               >
                 <span>SET</span>
-                <span className={headerCls("weight", "text-zinc-400")}>
+                <span
+                  title={isTime ? "Ağırlık (isteğe bağlı)" : "Ağırlık (kg)"}
+                  className={headerCls("weight", "text-zinc-400")}
+                >
                   <Weight size={12} strokeWidth={2.5} />
                   <span className="text-[9px] font-bold">KG</span>
                 </span>
-                <span className={headerCls("reps", "text-zinc-400")}>
-                  <Repeat size={12} strokeWidth={2.5} />
-                  <span className="text-[9px] font-bold">TKR</span>
+                <span
+                  title={isTime ? "Tutma süresi (sn)" : "Tekrar (tkr)"}
+                  className={headerCls("value", isTime ? "text-amber-300/70" : "text-zinc-400")}
+                >
+                  {isTime ? (
+                    <Timer size={12} strokeWidth={2.5} />
+                  ) : (
+                    <Repeat size={12} strokeWidth={2.5} />
+                  )}
+                  <span className="text-[9px] font-bold">
+                    {isTime ? "SN" : "TKR"}
+                  </span>
                 </span>
                 <span
-                  title="Dinlenme (sn)"
+                  title={isTime ? "Dinlenme (DYN, sn)" : "Dinlenme (sn)"}
                   className={`flex items-center justify-center gap-1 transition-colors ${
                     focusedField === "rest"
-                      ? "text-amber-300"
-                      : "text-amber-300/70"
+                      ? "text-sky-300"
+                      : "text-sky-300/70"
                   }`}
                 >
                   <Timer size={12} strokeWidth={2.5} />
-                  <span className="text-[9px] font-bold">sn</span>
+                  <span className="text-[9px] font-bold">
+                    {isTime ? "DYN" : "sn"}
+                  </span>
                 </span>
+                {isTime && <span aria-hidden="true" />}
               </div>
 
               {exercise.sets.map((set, i) => {
-                const weightMissing = attempted && set.weight.trim() === "";
-                const repsMissing = attempted && !(Number(set.reps) > 0);
+                const weightMissing =
+                  attempted && !isTime && String(set.weight ?? "").trim() === "";
+                const repsMissing = attempted && valueMissing(set);
                 const last = i === exercise.sets.length - 1;
+                // Tek set varken alan yazılabilir kalsın; çok setli son satırda gizlenir.
+                const showRestInput = !last || exercise.sets.length === 1;
                 const restMissing =
                   attempted && !last && String(set.rest ?? "").trim() === "";
                 const err =
@@ -886,7 +1164,7 @@ function ExerciseCard({
                 return (
                   <div
                     key={i}
-                    className={`${ROW_GRID} rounded-xl px-2 py-0.5 transition-colors hover:bg-zinc-800/25`}
+                    className={`${rowGrid} rounded-xl px-2 py-0.5 transition-colors hover:bg-zinc-800/25`}
                   >
                     <span className="text-sm font-bold tabular-nums text-zinc-500">
                       {i + 1}
@@ -903,6 +1181,7 @@ function ExerciseCard({
                           onUpdateSetWeight(exercise.id, i, e.target.value)
                         }
                         aria-label={`Set ${i + 1} ağırlık`}
+                        title={isTime ? "İsteğe bağlı" : undefined}
                         aria-invalid={weightMissing}
                         onFocus={() => setFocusedField("weight")}
                         onBlur={() => setFocusedField((f) => (f === "weight" ? null : f))}
@@ -916,44 +1195,68 @@ function ExerciseCard({
                       <span className={unitCls}>kg</span>
                     </label>
 
-                    <label className="relative block">
-                      <input
-                        type="text"
-                        inputMode="numeric"
-                        enterKeyHint={last ? "done" : "next"}
-                        placeholder="–"
-                        value={set.reps || ""}
-                        onChange={(e) =>
-                          onUpdateSetRep(exercise.id, i, e.target.value)
-                        }
-                        aria-label={`Set ${i + 1} tekrar`}
-                        aria-invalid={repsMissing}
-                        onFocus={() => setFocusedField("reps")}
-                        onBlur={() => setFocusedField((f) => (f === "reps" ? null : f))}
-                        style={{ paddingLeft: "1rem", paddingRight: "1.75rem" }}
-                        className={`${inputBase} ${
-                          repsMissing
-                            ? err
-                            : "border-zinc-700/50 focus:border-lime-400/50 focus:ring-lime-500/40"
-                        }`}
-                      />
-                      <span className={unitCls}>tkr</span>
-                    </label>
-
-                    {last ? (
-                      <span
-                        aria-hidden="true"
-                        className="flex h-10 items-center justify-center text-sm font-semibold text-zinc-600"
-                      >
-                        —
-                      </span>
+                    {isTime ? (
+                      <label className="relative block">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          enterKeyHint={last ? "done" : "next"}
+                          placeholder="60"
+                          value={set.duration ?? ""}
+                          onChange={(e) =>
+                            onUpdateSetDuration(exercise.id, i, e.target.value)
+                          }
+                          aria-label={`Set ${i + 1} tutma süresi (saniye)`}
+                          aria-invalid={repsMissing}
+                          onFocus={() => setFocusedField("value")}
+                          onBlur={() =>
+                            setFocusedField((f) => (f === "value" ? null : f))
+                          }
+                          style={{ paddingLeft: "1rem", paddingRight: "1.75rem" }}
+                          className={`${inputBase} ${
+                            repsMissing
+                              ? err
+                              : "border-amber-400/20 focus:border-amber-400/60 focus:ring-amber-400/40"
+                          }`}
+                        />
+                        <span className={unitCls}>sn</span>
+                      </label>
                     ) : (
                       <label className="relative block">
                         <input
                           type="text"
                           inputMode="numeric"
-                          enterKeyHint="next"
-                          placeholder="60"
+                          enterKeyHint={last ? "done" : "next"}
+                          placeholder="–"
+                          value={set.reps || ""}
+                          onChange={(e) =>
+                            onUpdateSetRep(exercise.id, i, e.target.value)
+                          }
+                          aria-label={`Set ${i + 1} tekrar`}
+                          aria-invalid={repsMissing}
+                          onFocus={() => setFocusedField("value")}
+                          onBlur={() =>
+                            setFocusedField((f) => (f === "value" ? null : f))
+                          }
+                          style={{ paddingLeft: "1rem", paddingRight: "1.75rem" }}
+                          className={`${inputBase} ${
+                            repsMissing
+                              ? err
+                              : "border-zinc-700/50 focus:border-lime-400/50 focus:ring-lime-500/40"
+                          }`}
+                        />
+                        <span className={unitCls}>tkr</span>
+                      </label>
+                    )}
+
+                    {showRestInput ? (
+                      <label className="relative block">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          enterKeyHint={showRestInput && last ? "done" : "next"}
+                          placeholder={last ? "–" : "60"}
+                          title={last ? "İsteğe bağlı" : undefined}
                           value={set.rest || ""}
                           onChange={(e) =>
                             onUpdateSetRest(exercise.id, i, e.target.value)
@@ -968,11 +1271,55 @@ function ExerciseCard({
                           className={`${inputBase} ${
                             restMissing
                               ? err
-                              : "border-amber-400/20 focus:border-amber-400/60 focus:ring-amber-400/40"
+                              : "border-sky-400/20 focus:border-sky-400/60 focus:ring-sky-400/40"
                           }`}
                         />
                         <span className={unitCls}>sn</span>
                       </label>
+                    ) : (
+                      <span
+                        aria-hidden="true"
+                        className="flex h-10 items-center justify-center text-sm font-semibold text-zinc-600"
+                      >
+                        —
+                      </span>
+                    )}
+
+                    {isTime && (
+                      <button
+                        type="button"
+                        onClick={() => onToggleTimer(exercise, i)}
+                        disabled={!(parseSeconds(set.duration) > 0)}
+                        aria-label={
+                          isTimerRow(i)
+                            ? activeTimer.done
+                              ? `${i + 1}. seti yeniden başlat`
+                              : `${i + 1}. set kronometresini durdur`
+                            : `${i + 1}. set kronometresini başlat`
+                        }
+                        title={
+                          isTimerRow(i)
+                            ? activeTimer.done
+                              ? "Yeniden başlat"
+                              : "Durdur"
+                            : "Kronometreyi başlat"
+                        }
+                        className={`flex h-10 w-7 shrink-0 items-center justify-center rounded-lg transition disabled:cursor-not-allowed disabled:opacity-30 ${
+                          isTimerRow(i)
+                            ? activeTimer.done
+                              ? "bg-amber-400/20 text-amber-300 hover:bg-amber-400/30"
+                              : "bg-lime-400/20 text-lime-300 hover:bg-lime-400/30"
+                            : "border border-zinc-700/60 text-zinc-400 hover:border-lime-400/60 hover:text-lime-300"
+                        }`}
+                      >
+                        {isTimerRow(i) && !activeTimer.done ? (
+                          <Square size={12} strokeWidth={3} />
+                        ) : isTimerRow(i) ? (
+                          <RotateCcw size={14} strokeWidth={2.5} />
+                        ) : (
+                          <Play size={14} strokeWidth={2.5} />
+                        )}
+                      </button>
                     )}
                   </div>
                 );
@@ -1005,6 +1352,11 @@ function ExerciseCard({
                       {prevExercise?.sets.map((s, i) => {
                         const w = String(s?.weight ?? "").trim();
                         const r = s?.reps ?? 0;
+                        const value = isTime
+                          ? formatDuration(s?.duration)
+                          : r
+                            ? `${r} tkr`
+                            : "—";
                         const rest = String(s?.rest ?? "").trim();
                         return (
                           <div
@@ -1018,10 +1370,14 @@ function ExerciseCard({
                               {w ? `${w} kg` : "—"}
                             </span>
                             <span className="truncate text-center text-xs font-medium tabular-nums text-zinc-500">
-                              {r || "—"}
+                              {value}
                             </span>
-                            <span className="truncate text-center text-xs font-medium tabular-nums text-zinc-500">
-                              {rest ? `${rest} sn` : "—"}
+                            <span
+                              className={`truncate text-center text-xs font-medium tabular-nums ${
+                                rest ? "text-sky-300/70" : "text-zinc-500"
+                              }`}
+                            >
+                              {rest ? `${rest} ${isTime ? "dyn" : "sn"}` : "—"}
                             </span>
                           </div>
                         );
@@ -1035,8 +1391,9 @@ function ExerciseCard({
             {attempted && emptyIndexes.length > 0 && (
               <p className="mt-2 flex items-center gap-1.5 text-[11px] font-semibold text-amber-300/90">
                 <CircleAlert size={13} strokeWidth={2} className="shrink-0" />
-                Boş alanlar var — her sette ağırlık ve tekrar, set aralarında
-                dinlenme süresini doldur.
+                {isTime
+                  ? "Boş alanlar var — her sette tutma süresini, set aralarında dinlenme süresini doldur. Ağırlık isteğe bağlı."
+                  : "Boş alanlar var — her sette ağırlık ve tekrar, set aralarında dinlenme süresini doldur."}
               </p>
             )}
 
